@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local LLM Chat</title>
+<meta name="description" content="Einfacher Chat für einen lokalen OpenAI-kompatiblen LLM-Server, mit Tokens pro Sekunde.">
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --text: #1b1f24; --muted: #5f6b7a; --border: #d9dee5;
+  --accent: #2f6fde; --accent-text: #ffffff; --user: #e8f0fe; --error: #c62828; --ok: #2e7d32;
+  --code: #f0f2f5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111418; --panel: #1a1f26; --text: #e6e9ee; --muted: #9aa5b4; --border: #2c3440;
+    --accent: #5b8def; --accent-text: #0b0e12; --user: #22314a; --error: #ef6b6b; --ok: #6cc070;
+    --code: #232a33;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg); color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  display: flex; flex-direction: column;
+}
+header {
+  background: var(--panel); border-bottom: 1px solid var(--border);
+  padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+}
+header h1 { font-size: 16px; margin: 0 8px 0 0; white-space: nowrap; }
+input, select, textarea, button {
+  font: inherit; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
+}
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+button { cursor: pointer; background: var(--panel); }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+#url { flex: 1 1 260px; min-width: 0; }
+#model { flex: 0 1 260px; min-width: 0; }
+#status { font-size: 13px; color: var(--muted); width: 100%; }
+#status.err { color: var(--error); }
+#status.ok { color: var(--ok); }
+details.settings { background: var(--panel); border-bottom: 1px solid var(--border); padding: 6px 16px; }
+details.settings summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; padding: 10px 0; }
+.grid label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.grid label.check { flex-direction: row; align-items: center; gap: 8px; }
+#system { width: 100%; min-height: 54px; resize: vertical; }
+main { flex: 1; overflow-y: auto; padding: 16px; }
+.wrap { max-width: 860px; margin: 0 auto; }
+.msg { margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--border); overflow-wrap: anywhere; }
+.msg.user { background: var(--user); }
+.msg .role { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.msg .content { white-space: pre-wrap; }
+.msg pre { background: var(--code); padding: 10px; border-radius: 8px; overflow-x: auto; white-space: pre; }
+.msg code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+.msg details.think { margin-bottom: 6px; color: var(--muted); }
+.msg details.think .content { font-size: 13px; }
+.stats { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+.stat { font-size: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stat b { color: var(--text); font-weight: 600; }
+.empty { color: var(--muted); text-align: center; margin-top: 12vh; }
+.empty code { background: var(--code); padding: 1px 6px; border-radius: 5px; }
+footer { background: var(--panel); border-top: 1px solid var(--border); padding: 10px 16px; }
+footer .wrap { display: flex; gap: 8px; align-items: flex-end; }
+#input { flex: 1; min-height: 44px; max-height: 40vh; resize: vertical; }
+@media (max-width: 560px) {
+  header h1 { width: 100%; }
+  #model { flex: 1 1 100%; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Local LLM Chat</h1>
+  <input id="url" type="url" placeholder="http://192.168.x.x:8093/v1" autocomplete="off" spellcheck="false">
+  <button id="connect" class="primary">Verbinden</button>
+  <select id="model" disabled><option>— kein Modell —</option></select>
+  <div id="status">Adresse des Servers eingeben (OpenAI-kompatibel, endet meist auf /v1).</div>
+</header>
+
+<details class="settings">
+  <summary>Einstellungen</summary>
+  <div class="grid">
+    <label>Temperatur <input id="temperature" type="number" min="0" max="2" step="0.1" value="0.7"></label>
+    <label>Max. Tokens <input id="maxTokens" type="number" min="1" step="1" value="1024"></label>
+    <label>API-Key (optional) <input id="apiKey" type="password" autocomplete="off" placeholder="leer = keiner"></label>
+    <label class="check"><input id="thinking" type="checkbox"> Thinking an</label>
+  </div>
+  <label style="font-size:13px;color:var(--muted)">System-Prompt (optional)
+    <textarea id="system" placeholder="z. B. Antworte kurz und auf Deutsch."></textarea>
+  </label>
+</details>
+
+<main id="chat"><div class="wrap" id="messages">
+  <div class="empty" id="empty">
+    Verbinde dich mit deinem Server, z. B. <code>http://192.168.178.x:8093/v1</code>,<br>
+    dann einfach lostippen. Unter jeder Antwort stehen Tokens pro Sekunde und Zeit bis zum ersten Token.<br><br>
+    Funktioniert in Chrome und Edge: beim ersten Verbinden nach dem Zugriff aufs lokale Netzwerk fragen lassen und erlauben.
+  </div>
+</div></main>
+
+<footer><div class="wrap">
+  <textarea id="input" placeholder="Nachricht… (Enter senden, Shift+Enter neue Zeile)" rows="2"></textarea>
+  <button id="send" class="primary" disabled>Senden</button>
+  <button id="clear" title="Chat leeren">Leeren</button>
+</div></footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("llmchat." + k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("llmchat." + k, v); } catch {} },
+};
+
+let base = "";
+let history = [];          // {role, content}
+let controller = null;     // AbortController of the running request
+
+// ---- restore settings ----
+$("url").value = store.get("url", "");
+$("temperature").value = store.get("temperature", "0.7");
+$("maxTokens").value = store.get("maxTokens", "1024");
+$("thinking").checked = store.get("thinking", "0") === "1";
+$("system").value = store.get("system", "");
+for (const id of ["temperature", "maxTokens", "system"]) $(id).addEventListener("change", () => store.set(id, $(id).value));
+$("thinking").addEventListener("change", () => store.set("thinking", $("thinking").checked ? "1" : "0"));
+
+function setStatus(text, kind = "") { const s = $("status"); s.textContent = text; s.className = kind; }
+
+function normalizeBase(raw) {
+  let u = raw.trim().replace(/\/+$/, "");
+  if (!u) return "";
+  if (!/^https?:\/\//i.test(u)) u = "http://" + u;
+  u = u.replace(/\/chat\/completions$/i, "").replace(/\/models$/i, "");
+  if (!/\/v\d+$/i.test(u)) u += "/v1";
+  return u;
+}
+
+// Chrome/Edge "Local Network Access": an https page may call an http address on the
+// local network only when fetch() says so (the browser then asks once for permission).
+function addressSpace(url) {
+  try {
+    const h = new URL(url).hostname.replace(/^\[|\]$/g, "");
+    if (h === "localhost" || h === "::1" || /^127\./.test(h)) return "loopback";
+    if (/^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+        /^169\.254\./.test(h) || /\.local$/i.test(h) || /^f[cd]/i.test(h) || /^fe80:/i.test(h)) return "local";
+  } catch {}
+  return null;
+}
+
+function apiFetch(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  const key = $("apiKey").value.trim();
+  if (key) headers["Authorization"] = "Bearer " + key;
+  const init = Object.assign({}, opts, { headers });
+  const space = addressSpace(base);
+  if (space) init.targetAddressSpace = space;
+  return fetch(base + path, init);
+}
+
+function explainNetworkError(err) {
+  const mixed = location.protocol === "https:" && base.startsWith("http:");
+  let hint = "Server nicht erreichbar.";
+  if (mixed) hint += " Diese Seite läuft über https, dein Server über http: nutze Chrome oder Edge und erlaube den Zugriff aufs lokale Netzwerk, wenn der Browser fragt.";
+  hint += " Prüfe außerdem: läuft der Server, stimmt die Adresse, und erlaubt er diese Seite (CORS: " + location.origin + ")?";
+  return hint + " (" + (err && err.message ? err.message : err) + ")";
+}
+
+async function connect() {
+  base = normalizeBase($("url").value);
+  if (!base) { setStatus("Bitte eine Adresse eingeben.", "err"); return; }
+  $("url").value = base;
+  store.set("url", base);
+  setStatus("Verbinde mit " + base + " …");
+  $("connect").disabled = true;
+  try {
+    const r = await apiFetch("/models");
+    if (!r.ok) throw new Error("HTTP " + r.status + (r.status === 403 ? " (Server lässt diese Seite nicht zu: CORS-Freigabe fehlt)" : r.status === 401 ? " (API-Key nötig)" : ""));
+    const data = await r.json();
+    const models = (data.data || []).map((m) => m.id);
+    const sel = $("model");
+    sel.innerHTML = "";
+    for (const id of models.length ? models : ["default"]) {
+      const o = document.createElement("option"); o.value = o.textContent = id; sel.appendChild(o);
+    }
+    const last = store.get("model", "");
+    if (models.includes(last)) sel.value = last;
+    sel.disabled = false;
+    $("send").disabled = false;
+    setStatus("Verbunden: " + models.length + " Modell(e) auf " + base, "ok");
+  } catch (e) {
+    $("send").disabled = true;
+    setStatus(e instanceof TypeError ? explainNetworkError(e) : "Fehler: " + e.message, "err");
+  } finally {
+    $("connect").disabled = false;
+  }
+}
+$("connect").addEventListener("click", connect);
+$("url").addEventListener("keydown", (e) => { if (e.key === "Enter") connect(); });
+$("model").addEventListener("change", () => store.set("model", $("model").value));
+
+// ---- rendering ----
+function escapeHtml(s) { return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function renderText(s) {
+  // fenced code blocks, inline code, bold - everything else stays plain text
+  const parts = s.split(/```/);
+  return parts.map((p, i) => {
+    if (i % 2 === 1) { const body = p.replace(/^[\w+-]*\n/, ""); return "<pre><code>" + escapeHtml(body) + "</code></pre>"; }
+    return escapeHtml(p).replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+  }).join("");
+}
+
+function addMessage(role) {
+  $("empty")?.remove();
+  const el = document.createElement("div");
+  el.className = "msg " + role;
+  el.innerHTML = '<div class="role">' + (role === "user" ? "Du" : "Modell") + "</div>";
+  $("messages").appendChild(el);
+  return el;
+}
+
+function scrollDown() { const m = $("chat"); m.scrollTop = m.scrollHeight; }
+
+function stat(label, value) { return '<span class="stat">' + label + " <b>" + value + "</b></span>"; }
+function fmt(n, d = 1) { return n == null || !isFinite(n) ? "–" : n.toLocaleString("de-DE", { maximumFractionDigits: d, minimumFractionDigits: d }); }
+
+// ---- chat ----
+async function send() {
+  const text = $("input").value.trim();
+  if (!text || !base || controller) return;
+  $("input").value = "";
+
+  const u = addMessage("user");
+  u.insertAdjacentHTML("beforeend", '<div class="content"></div>');
+  u.querySelector(".content").textContent = text;
+  history.push({ role: "user", content: text });
+
+  const a = addMessage("assistant");
+  a.insertAdjacentHTML("beforeend",
+    '<details class="think" hidden><summary>Gedanken</summary><div class="content"></div></details>' +
+    '<div class="content answer">…</div><div class="stats"></div>');
+  const thinkBox = a.querySelector("details.think"), thinkEl = thinkBox.querySelector(".content");
+  const answerEl = a.querySelector(".answer"), statsEl = a.querySelector(".stats");
+  scrollDown();
+
+  const messages = [];
+  const sys = $("system").value.trim();
+  if (sys) messages.push({ role: "system", content: sys });
+  messages.push(...history);
+
+  const body = {
+    model: $("model").value,
+    messages,
+    stream: true,
+    stream_options: { include_usage: true },
+    temperature: parseFloat($("temperature").value) || 0,
+    max_tokens: parseInt($("maxTokens").value, 10) || 1024,
+    chat_template_kwargs: { enable_thinking: $("thinking").checked },
+  };
+
+  controller = new AbortController();
+  $("send").textContent = "Stopp"; $("send").classList.remove("primary");
+  let answer = "", thinking = "", usage = null, timings = null, pieces = 0, stopped = false;
+  const t0 = performance.now(); let tFirst = null, tLast = null;
+
+  const liveStats = () => {
+    const now = performance.now();
+    const rate = tFirst && pieces > 1 ? (pieces - 1) / ((now - tFirst) / 1000) : null;
+    statsEl.innerHTML = stat("Live", "~" + fmt(rate) + " tok/s") + stat("Zeit bis 1. Token", tFirst ? fmt((tFirst - t0) / 1000, 2) + " s" : "…");
+  };
+  const timer = setInterval(liveStats, 250);
+
+  try {
+    const r = await apiFetch("/chat/completions", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal,
+    });
+    if (!r.ok) { const t = await r.text(); throw new Error("HTTP " + r.status + ": " + t.slice(0, 300)); }
+    const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (data === "[DONE]") continue;
+        let ev; try { ev = JSON.parse(data); } catch { continue; }
+        if (ev.usage) usage = ev.usage;
+        if (ev.timings) timings = ev.timings;
+        for (const ch of ev.choices || []) {
+          const d = ch.delta || {};
+          const think = d.reasoning_content || d.reasoning || "";
+          if (think) { thinking += think; thinkBox.hidden = false; thinkEl.textContent = thinking; }
+          if (d.content) { answer += d.content; answerEl.innerHTML = renderText(answer); }
+          if (think || d.content) { const now = performance.now(); tFirst = tFirst || now; tLast = now; pieces++; }
+        }
+      }
+      scrollDown();
+    }
+  } catch (e) {
+    if (e.name === "AbortError") stopped = true;
+    else answerEl.innerHTML = '<span style="color:var(--error)">' + escapeHtml(e instanceof TypeError ? explainNetworkError(e) : e.message) + "</span>";
+  } finally {
+    clearInterval(timer);
+    controller = null;
+    $("send").textContent = "Senden"; $("send").classList.add("primary");
+  }
+
+  if (!answer && !thinking && !stopped) { history.pop(); return; }
+  if (!answer) answerEl.textContent = stopped ? "(gestoppt)" : "";
+  history.push({ role: "assistant", content: answer });
+
+  // final numbers: the server's token counts when it sends them, else the streamed pieces
+  const outTok = usage?.completion_tokens ?? pieces;
+  const inTok = usage?.prompt_tokens;
+  const ttft = tFirst ? (tFirst - t0) / 1000 : null;
+  const genS = tFirst && tLast ? (tLast - tFirst) / 1000 : null;
+  let decode = genS > 0 && outTok > 1 ? (outTok - 1) / genS : null;
+  let prefill = inTok && ttft ? inTok / ttft : null;
+  if (timings?.predicted_per_second) decode = timings.predicted_per_second;   // llama.cpp reports its own
+  if (timings?.prompt_per_second) prefill = timings.prompt_per_second;
+  const total = ((tLast || performance.now()) - t0) / 1000;
+
+  statsEl.innerHTML =
+    stat("Generierung", fmt(decode) + " tok/s") +
+    stat("Prompt", fmt(prefill, 0) + " tok/s") +
+    stat("Zeit bis 1. Token", fmt(ttft, 2) + " s") +
+    stat("Tokens rein", inTok ?? "–") +
+    stat("Tokens raus", outTok + (usage ? "" : " (geschätzt)")) +
+    stat("Gesamt", fmt(total, 1) + " s") +
+    (stopped ? stat("Status", "gestoppt") : "");
+  scrollDown();
+}
+
+$("send").addEventListener("click", () => { if (controller) controller.abort(); else send(); });
+$("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!controller) send(); } });
+$("clear").addEventListener("click", () => {
+  if (controller) controller.abort();
+  history = [];
+  $("messages").innerHTML = '<div class="empty" id="empty">Chat geleert.</div>';
+});
+
+if ($("url").value) connect();
+</script>
+</body>
+</html>
